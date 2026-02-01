@@ -1,0 +1,163 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    command:
+      - "postgres"
+      - "-c"
+      - "logging_collector=off"
+      - "-c"
+      - "log_min_duration_statement=100"
+      - "-c"
+      - "log_statement=ddl"
+      - "-c"
+      - "log_line_prefix=%t [%p]: [%l-1] user=%u,db=%d,app=%a"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - network
+
+  postgres_exporter:
+    image: prometheuscommunity/postgres-exporter:latest
+    container_name: postgres_exporter
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?sslmode=disable"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "9187:9187"
+    volumes:
+      - ./postgres_exporter/queries.yaml:/queries.yaml
+    command:
+      - "--extend.query-path=/queries.yaml"
+    networks:
+      - network
+    restart: unless-stopped
+
+  migrator:
+    build:
+      context: ./backend/api
+      dockerfile: Dockerfile.migrator
+    container_name: migrator
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - TZ=Asia/Almaty
+      - DATABASE_URL=${DATABASE_URL}
+    networks:
+      - network
+    volumes:
+      - ./backend/api/alembic:/app/alembic
+
+  node_exporter:
+    image: prom/node-exporter:latest
+    container_name: node_exporter
+    command:
+      - '--path.rootfs=/host'
+    pid: host
+    volumes:
+      - /:/host:ro
+    ports:
+      - "9100:9100"
+    networks:
+      - network
+    restart: unless-stopped
+
+
+  loki:
+    image: grafana/loki:2.9.4
+    container_name: loki
+    command: -config.file=/etc/loki/config.yml
+    volumes:
+      - ./loki/config.yml:/etc/loki/config.yml
+      - loki-data:/loki
+    ports:
+      - "3100:3100"
+    networks:
+      - network
+
+  grafana:
+    image: grafana/grafana:10.3.1
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GF_SECURITY_ADMIN_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_DOMAIN=localhost
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/provisioning/dashboards:/etc/grafana/dashboards
+    depends_on:
+      - loki
+      - prometheus
+    networks:
+      - network
+    restart: unless-stopped
+
+  promtail:
+    image: grafana/promtail:2.9.4
+    container_name: promtail
+    command: -config.file=/etc/promtail/config.yml
+    volumes:
+      - ./promtail/config.yml:/etc/promtail/config.yml
+      - /var/run/docker.sock:/var/run/docker.sock
+      - postgres_data:/var/lib/postgresql/data
+    depends_on:
+      - loki
+    networks:
+      - network
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    volumes:
+      - ./prometheus/config.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - postgres_exporter
+    networks:
+      - network
+    restart: unless-stopped
+
+  # api:
+  #   build: .
+  #   container_name: api
+  #   depends_on:
+  #     - db
+  #     - migrator
+  #   ports:
+  #     - "8000:8000"
+  #   environment:
+  #     - DATABASE_URL=${POSTGRES_URL}
+  #     - TZ=Asia/Almaty
+
+
+volumes:
+  postgres_data:
+  loki-data:
+  grafana-data:
+  prometheus-data:
+
+networks:
+  network:
+    driver: bridge

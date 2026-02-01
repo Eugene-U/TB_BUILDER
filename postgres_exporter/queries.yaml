@@ -1,0 +1,8 @@
+pg_custom:
+  query: "SELECT 'users' AS table, count(*) AS inserts FROM users WHERE created_at > now() - interval '5 minutes';"
+  metrics:
+    - inserts:
+        usage: "GAUGE"
+        description: "Number of inserts in last 5 minutes"
+  labels:
+    table: "table"
